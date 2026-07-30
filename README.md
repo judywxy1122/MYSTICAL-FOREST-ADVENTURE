@@ -25,9 +25,7 @@ This is a slot machine game built using **PIXI.js** for rendering graphics and a
 
 ## Prerequisites
 Make sure you have the following installed:
-- **Node.js** (v14 or higher)
-- **npm** or **yarn** for managing dependencies.
-- **Parcel** as the build tool.
+- **Python 3** for running a local static server.
 
 ## Installation
 1. Clone this repository:
@@ -36,17 +34,17 @@ Make sure you have the following installed:
    cd slot-game-pixi
    ```
 
-2. Install the dependencies:
+2. Start the local server and open the game:
    ```bash
-   npm install
+   ./start-game.sh
    ```
 
-3. Start the development server:
-   ```bash
-   npm start
-   ```
+   The script serves the project at `http://127.0.0.1:1234/` and opens it in your default browser.
 
-   Parcel will automatically bundle your project and serve it on a local development server. You can view the game at `http://localhost:1234`.
+   You can use another port if needed:
+   ```bash
+   PORT=1235 ./start-game.sh
+   ```
 
 ## Usage
 After starting the game, the preloader will show a progress bar. Once the loading is complete, click on the screen to enter the main game.

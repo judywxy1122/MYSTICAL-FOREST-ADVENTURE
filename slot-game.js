@@ -14,6 +14,20 @@ const REEL_HEIGHT = 300;
 const SYMBOL_SIZE = 140;
 const NUM_REELS = 5; // Number of columns
 const NUM_ROWS = 3; // Number of rows
+const SYMBOL_COUNT = 11;
+const PAYOUT_MULTIPLIERS = {
+  3: 1,
+  4: 2,
+  5: 4,
+};
+const NON_ALPHANUMERIC_SYMBOLS = new Set([0, 1, 2, 3, 4, 10, 11]);
+const CATEGORY_PAYOUT_MULTIPLIERS = {
+  3: 0.5,
+  4: 1.5,
+  5: 2.5,
+};
+const WIN_LINE_COLOR = 0xffd54a;
+const WIN_LINE_GLOW_COLOR = 0xff7a00;
 
 // Load both preloader and game spritesheets
 const spritesheets = [
@@ -162,7 +176,7 @@ function createControlPanel(container, reels) {
   balanceFrame.addChild(balanceLabel);
 
   // Add the Balance Value Text
-  const balanceValueText = new PIXI.Text(`$${balance}`, {
+  const balanceValueText = new PIXI.Text(formatMoney(balance), {
     fontFamily: "Arial",
     fontSize: 40,
     fill: 0xffffff,
@@ -188,7 +202,7 @@ function createControlPanel(container, reels) {
   winFrame.addChild(winLabel);
 
   // Add the Win Value Text
-  const winValueText = new PIXI.Text(`$${winAmount}`, {
+  const winValueText = new PIXI.Text(formatMoney(winAmount), {
     fontFamily: "Arial",
     fontSize: 40,
     fill: 0xffffff,
@@ -213,7 +227,7 @@ function createControlPanel(container, reels) {
   betFrame.addChild(betLabel);
 
   // Add the Bet Value Text
-  const betValueText = new PIXI.Text(`$${betAmount}`, {
+  const betValueText = new PIXI.Text(formatMoney(betAmount), {
     fontFamily: "Arial",
     fontSize: 40,
     fill: 0xffffff,
@@ -262,7 +276,7 @@ function createControlPanel(container, reels) {
     decreaseBetButton.texture = arrowTextures.leftPressed;
     if (betAmount > 1) {
       betAmount -= 1;
-      betValueText.text = `$${betAmount}`;
+      betValueText.text = formatMoney(betAmount);
     }
   });
   decreaseBetButton.on("pointerup", () => {
@@ -279,7 +293,7 @@ function createControlPanel(container, reels) {
   increaseBetButton.on("pointerdown", () => {
     increaseBetButton.texture = arrowTextures.rightPressed;
     betAmount += 1;
-    betValueText.text = `$${betAmount}`;
+    betValueText.text = formatMoney(betAmount);
   });
   increaseBetButton.on("pointerup", () => {
     increaseBetButton.texture = arrowTextures.rightIdle;
@@ -327,13 +341,25 @@ function createControlPanel(container, reels) {
 
   spinButton.on("pointerdown", () => {
     if (balance >= betAmount) {
+      const spinBetAmount = betAmount;
+
       spinButton.texture = textures.pressed;
       buttonSound.play(); // Play button click sound
-      balance -= betAmount;
-      balanceValueText.text = `$${balance}`;
+      winAmount = 0;
+      winValueText.text = formatMoney(winAmount);
+      balance -= spinBetAmount;
+      balanceValueText.text = formatMoney(balance);
+      clearWinHighlights(reels);
       disableSpinButton();
 
       spinReels(reels).then(() => {
+        const winResult = calculateWinResult(reels, spinBetAmount);
+
+        winAmount = winResult.totalWin;
+        winValueText.text = formatMoney(winAmount);
+        balance += winAmount;
+        balanceValueText.text = formatMoney(balance);
+        drawWinHighlights(reels, winResult.winningLines);
         enableSpinButton();
       });
     } else {
@@ -592,11 +618,12 @@ function createReels(container) {
 
     // Add random symbols to each reel using spritesheet
     for (let j = 0; j < NUM_ROWS; j++) {
-      const symbolIndex = Math.floor(Math.random() * 11);
+      const symbolIndex = Math.floor(Math.random() * SYMBOL_COUNT);
       const symbol = PIXI.Sprite.from(`symbol${symbolIndex}`);
 
       symbol.anchor.set(0.5);
       symbol.name = `Symbol${i}_${j}`;
+      symbol.symbolIndex = symbolIndex;
       symbol.width = SYMBOL_SIZE;
       symbol.height = SYMBOL_SIZE;
 
@@ -606,7 +633,246 @@ function createReels(container) {
     }
   }
 
+  const winHighlightLayer = new PIXI.Graphics();
+  winHighlightLayer.name = "WinHighlightLayer";
+  reelStripContainer.addChild(winHighlightLayer);
+  reels.winHighlightLayer = winHighlightLayer;
+
   return reels;
+}
+
+function getRandomSymbolIndex() {
+    return Math.floor(Math.random() * SYMBOL_COUNT);
+}
+
+function formatMoney(amount) {
+    if (Number.isInteger(amount)) {
+        return `$${amount}`;
+    }
+
+    return `$${amount.toFixed(2)}`;
+}
+
+function updateSymbol(symbol, symbolIndex) {
+    symbol.symbolIndex = symbolIndex;
+    symbol.texture = PIXI.Texture.from(`symbol${symbolIndex}`);
+}
+
+function isNonAlphanumericSymbol(symbolIndex) {
+    return NON_ALPHANUMERIC_SYMBOLS.has(symbolIndex);
+}
+
+function getSymbolIndex(reels, position) {
+    return reels[position.reelIndex].children[position.rowIndex].symbolIndex;
+}
+
+function getHorizontalLine(rowIndex) {
+    return Array.from({ length: NUM_REELS }, (_, reelIndex) => ({
+        reelIndex,
+        rowIndex,
+    }));
+}
+
+function getVerticalLine(reelIndex) {
+    return Array.from({ length: NUM_ROWS }, (_, rowIndex) => ({
+        reelIndex,
+        rowIndex,
+    }));
+}
+
+function getPaylines() {
+    const horizontalLines = Array.from(
+        { length: NUM_ROWS },
+        (_, rowIndex) => getHorizontalLine(rowIndex)
+    );
+    const verticalLines = Array.from(
+        { length: NUM_REELS },
+        (_, reelIndex) => getVerticalLine(reelIndex)
+    );
+
+    return [...horizontalLines, ...verticalLines];
+}
+
+function getBestSameSymbolMatch(reels, line) {
+    let previousSymbolIndex = null;
+    let bestMatch = { count: 0, startIndex: 0 };
+    let currentStartIndex = 0;
+    let currentCount = 0;
+
+    line.forEach((position, lineIndex) => {
+        const symbolIndex = getSymbolIndex(reels, position);
+
+        if (symbolIndex !== previousSymbolIndex) {
+            currentCount = 1;
+            currentStartIndex = lineIndex;
+            previousSymbolIndex = symbolIndex;
+        } else {
+            currentCount++;
+        }
+
+        if (currentCount > bestMatch.count) {
+            bestMatch = { count: currentCount, startIndex: currentStartIndex };
+        }
+    });
+
+    return bestMatch;
+}
+
+function getBestCategoryMatch(reels, line, predicate) {
+    let bestMatch = { count: 0, startIndex: 0 };
+    let currentStartIndex = 0;
+    let currentCount = 0;
+
+    line.forEach((position, lineIndex) => {
+        const symbolIndex = getSymbolIndex(reels, position);
+
+        if (!predicate(symbolIndex)) {
+            currentCount = 0;
+            currentStartIndex = lineIndex + 1;
+            return;
+        }
+
+        if (currentCount === 0) {
+            currentStartIndex = lineIndex;
+        }
+
+        currentCount++;
+
+        if (currentCount > bestMatch.count) {
+            bestMatch = { count: currentCount, startIndex: currentStartIndex };
+        }
+    });
+
+    return bestMatch;
+}
+
+function createWinningLine(line, match, multiplier, ruleType, betAmount) {
+    return {
+        line: line.slice(match.startIndex, match.startIndex + match.count),
+        matchCount: match.count,
+        multiplier,
+        ruleType,
+        winAmount: betAmount * multiplier,
+    };
+}
+
+function calculateLineWin(reels, line, betAmount) {
+    const sameSymbolMatch = getBestSameSymbolMatch(reels, line);
+    const sameSymbolMultiplier = PAYOUT_MULTIPLIERS[sameSymbolMatch.count] || 0;
+    const categoryMatch = getBestCategoryMatch(
+        reels,
+        line,
+        isNonAlphanumericSymbol
+    );
+    const categoryMultiplier = CATEGORY_PAYOUT_MULTIPLIERS[categoryMatch.count] || 0;
+
+    if (sameSymbolMultiplier <= 0 && categoryMultiplier <= 0) {
+        return null;
+    }
+
+    if (sameSymbolMultiplier >= categoryMultiplier) {
+        return createWinningLine(
+            line,
+            sameSymbolMatch,
+            sameSymbolMultiplier,
+            "same-symbol",
+            betAmount
+        );
+    }
+
+    return createWinningLine(
+        line,
+        categoryMatch,
+        categoryMultiplier,
+        "non-alphanumeric",
+        betAmount
+    );
+}
+
+function calculateWinResult(reels, betAmount) {
+    let totalWin = 0;
+    const winningLines = [];
+
+    for (const line of getPaylines()) {
+        const winningLine = calculateLineWin(reels, line, betAmount);
+
+        if (winningLine) {
+            totalWin += winningLine.winAmount;
+            winningLines.push(winningLine);
+        }
+    }
+
+    return { totalWin, winningLines };
+}
+
+function calculateWinAmount(reels, betAmount) {
+    return calculateWinResult(reels, betAmount).totalWin;
+}
+
+function getSymbolCenter(reels, position) {
+    const reel = reels[position.reelIndex];
+    const symbol = reel.children[position.rowIndex];
+
+    return {
+        x: reel.x + symbol.x,
+        y: reel.y + symbol.y,
+    };
+}
+
+function clearWinHighlights(reels) {
+    const highlightLayer = reels.winHighlightLayer;
+
+    if (!highlightLayer) {
+        return;
+    }
+
+    gsap.killTweensOf(highlightLayer);
+    highlightLayer.clear();
+    highlightLayer.alpha = 1;
+}
+
+function drawWinLine(reels, winningLine, isTopWin) {
+    const highlightLayer = reels.winHighlightLayer;
+    const start = getSymbolCenter(reels, winningLine.line[0]);
+    const end = getSymbolCenter(reels, winningLine.line[winningLine.line.length - 1]);
+    const glowWidth = isTopWin ? 18 : 12;
+    const lineWidth = isTopWin ? 8 : 5;
+    const glowAlpha = isTopWin ? 0.35 : 0.22;
+    const lineAlpha = isTopWin ? 1 : 0.78;
+
+    highlightLayer.lineStyle(glowWidth, WIN_LINE_GLOW_COLOR, glowAlpha);
+    highlightLayer.moveTo(start.x, start.y);
+    highlightLayer.lineTo(end.x, end.y);
+    highlightLayer.lineStyle(lineWidth, WIN_LINE_COLOR, lineAlpha);
+    highlightLayer.moveTo(start.x, start.y);
+    highlightLayer.lineTo(end.x, end.y);
+}
+
+function drawWinHighlights(reels, winningLines) {
+    const highlightLayer = reels.winHighlightLayer;
+
+    if (!highlightLayer) {
+        return;
+    }
+
+    clearWinHighlights(reels);
+
+    if (winningLines.length === 0) {
+        return;
+    }
+
+    const topWinAmount = Math.max(...winningLines.map((line) => line.winAmount));
+    winningLines.forEach((winningLine) => {
+        drawWinLine(reels, winningLine, winningLine.winAmount === topWinAmount);
+    });
+
+    gsap.to(highlightLayer, {
+        alpha: 0.45,
+        duration: 0.35,
+        repeat: 5,
+        yoyo: true,
+        ease: "power1.inOut",
+    });
 }
 
 function spinReels(reels) {
@@ -633,8 +899,7 @@ function spinReels(reels) {
 
                         if (symbol.y >= NUM_ROWS * SYMBOL_SIZE) {
                             symbol.y -= NUM_ROWS * SYMBOL_SIZE;
-                            const symbolIndex = Math.floor(Math.random() * 11);
-                            symbol.texture = PIXI.Texture.from(`symbol${symbolIndex}`);
+                            updateSymbol(symbol, getRandomSymbolIndex());
                         }
                     });
                 }
@@ -658,7 +923,9 @@ function spinReels(reels) {
                         });
 
                         if (finishedReelsCount === reels.length) {
-                            bonusSound.play();
+                            if (calculateWinAmount(reels, 1) > 0) {
+                                bonusSound.play();
+                            }
                             resolve();
                         }
                     }
